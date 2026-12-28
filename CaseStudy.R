@@ -1,4 +1,6 @@
 library(rstan)
+library(forestplot)
+library(grid)
 studies <- read.csv(file.choose())
 studies <- read.csv("CaseData.csv")
 
@@ -173,9 +175,9 @@ generated quantities {
 "
 
 # Fit both models
-fit_u <- stan(model_code = unblinded_model, data = data_u, seed = 40001011,
+fit_u <- stan(model_code = unblinded_model, data = data_u, seed = 43,
               chains = 4, iter = 40000, warmup = 20000)
-fit_c <- stan(model_code = combined_model, data = data_c, seed = 40001012,
+fit_c <- stan(model_code = combined_model, data = data_c, seed = 43,
               chains = 4, iter = 40000, warmup = 20000)
 
 # Summarize the posterior draws and sampler diagnostics
@@ -217,3 +219,141 @@ for (model in names(fits)) {
 
 results <- rbind(result_rows[["Unblinded only"]], result_rows[["Combined"]])
 print(results, row.names = FALSE, digits = 4)
+
+
+pars <- c("p_ctrl_i", "p_trt_i", "p_ctrl_overall", "p_trt_overall")
+u <- rstan::extract(fit_u, pars = pars)
+cfit <- rstan::extract(fit_c, pars = pars)
+ctrl_u <- cbind(u$p_ctrl_i, u$p_ctrl_overall)
+trt_u  <- cbind(u$p_trt_i, u$p_trt_overall)
+ctrl_c <- cbind(cfit$p_ctrl_i, cfit$p_ctrl_overall)
+trt_c  <- cbind(cfit$p_trt_i, cfit$p_trt_overall)
+blue <- "#4472C4"
+red  <- "#C0392B"
+fmt  <- "%.3f[%.3f, %.3f]"
+probs <- c(0.025, 0.975)
+txt <- fpTxtGp(label = gpar(fontsize = 9), ticks = gpar(fontsize = 9),
+               xlab = gpar(fontsize = 9))
+
+# figure 9
+trt9 <- cbind(colMeans(trt_u),  t(apply(trt_u,  2, quantile, probs)))
+ctrl9 <- cbind(colMeans(ctrl_u), t(apply(ctrl_u, 2, quantile, probs)))
+
+# pool counts 
+yt <- c(data_u$y_trt,  sum(data_u$y_trt))
+nt <- c(data_u$N_trt,  sum(data_u$N_trt))
+yc <- c(data_u$y_ctrl, sum(data_u$y_ctrl))
+nc <- c(data_u$N_ctrl, sum(data_u$N_ctrl))
+crude_t <- cbind(yt/nt, NA_real_, NA_real_)
+crude_c <- cbind(yc/nc, NA_real_, NA_real_)
+for (i in 1:4) {
+  crude_t[i, 2:3] <- binom.test(yt[i], nt[i])$conf.int
+  crude_c[i, 2:3] <- binom.test(yc[i], nc[i])$conf.int
+}
+
+tbl9 <- cbind(
+  c("Study", as.character(unblinded$Study), "Overall"),
+  c("Control Arm Event\nRate & 95% CrI", paste0("BGLMM ", sprintf(fmt, ctrl9[,1], ctrl9[,2], ctrl9[,3]),
+           "\nCrude ", sprintf(fmt, crude_c[,1], crude_c[,2], crude_c[,3]))),
+  c("Treatment Arm Event\nRate & 95% CrI", paste0("BGLMM ", sprintf(fmt, trt9[,1], trt9[,2], trt9[,3]),
+           "\nCrude ", sprintf(fmt, crude_t[,1], crude_t[,2], crude_t[,3])))
+)
+
+mean9 <- 100 * rbind(NA, cbind(trt9[,1], ctrl9[,1], crude_t[,1], crude_c[,1]))
+lower9 <- 100 * rbind(NA, cbind(trt9[,2], ctrl9[,2], crude_t[,2], crude_c[,2]))
+upper9 <- 100 * rbind(NA, cbind(trt9[,3], ctrl9[,3], crude_t[,3], crude_c[,3]))
+cols9 <- c(blue, red, blue, red)
+
+grid.newpage()
+fig9 <- forestplot(
+  labeltext = tbl9, mean = mean9, lower = lower9, upper = upper9,
+  is.summary = c(TRUE, FALSE, FALSE, FALSE, TRUE),
+  col = fpColors(box = cols9, lines = cols9, summary = cols9, zero = "grey45"),
+  lty.ci = c(1, 1, 2, 2), lwd.ci = 1.4, boxsize = 0.03,
+  align = c("l", "l", "l"), colgap = unit(2, "mm"),
+  zero = 0, clip = c(0, 22), xticks = seq(0, 22, 2),
+  xlab = "Event rate (%)", txt_gp = txt, new_page = FALSE
+)
+print(fig9)
+upViewport(0)
+x9 <- unit(0.5, "npc") + unit(c(-45, -20.5, 1.5, 28.5), "mm")
+grid.segments(x9, 0.95, x9 + unit(5, "mm"), 0.95,
+              gp = gpar(col = c("grey40", "grey40", blue, red),
+                        lty = c(1, 2, 1, 1), lwd = 2))
+grid.text(c("BGLMM", "Crude", "Treatment", "Control"),
+          x9 + unit(7.3, "mm"), 0.95, just = "left", gp = gpar(fontsize = 8))
+
+# figure 10
+trt10 <- cbind(colMeans(trt_c),  t(apply(trt_c,  2, quantile, probs)))
+ctrl10 <- cbind(colMeans(ctrl_c), t(apply(ctrl_c, 2, quantile, probs)))
+study <- c("Study", as.character(unblinded$Study), as.character(blinded$Study), "Overall")
+
+tbl10 <- cbind( study,
+  c("Overall Event Rate &\n95% CrI for Control Arm", sprintf(fmt, ctrl10[,1], ctrl10[,2], ctrl10[,3])),
+  c("Overall Event Rate &\n95% CrI for Treatment Arm", sprintf(fmt, trt10[,1], trt10[,2], trt10[,3]))
+)
+
+mean10 <- 100 * rbind(NA, cbind(trt10[,1], ctrl10[,1]))
+lower10 <- 100 * rbind(NA, cbind(trt10[,2], ctrl10[,2]))
+upper10 <- 100 * rbind(NA, cbind(trt10[,3], ctrl10[,3]))
+cols <- c(blue, red)
+study_lty <- c(1, 1, 1, 1, 3, 3, 3, 3, 1)
+summary_rows <- c(TRUE, rep(FALSE, 7), TRUE)
+
+grid.newpage()
+fig10 <- forestplot(
+  labeltext = tbl10, mean = mean10, lower = lower10, upper = upper10,
+  is.summary = summary_rows, boxsize = 0.08,
+  col = fpColors(box = cols, lines = cols, summary = cols, zero = "grey45"),
+  lty.ci = study_lty, lwd.ci = 1.4,
+  align = c("l", "l", "l"), colgap = unit(2, "mm"),
+  zero = 0, clip = c(0, 15), xticks = seq(0, 15, 2.5),
+  xlab = "Event rate (%)", txt_gp = txt, new_page = FALSE
+)
+print(fig10)
+upViewport(0)
+x10 <- unit(0.5, "npc") + unit(c(-47, -20, 3.5, 30.5), "mm")
+grid.segments(x10, 0.97, x10 + unit(5, "mm"), 0.97,
+              gp = gpar(col = c("grey40", "grey40", blue, red), lty = c(1, 3, 1, 1), lwd = 2))
+grid.text(c("Unblinded", "Blinded", "Treatment", "Control"),
+          x10 + unit(7.3, "mm"), 0.97, just = "left", gp = gpar(fontsize = 8))
+
+# figure 11
+rd_c <- trt_c - ctrl_c
+rd_u <- trt_u - ctrl_u
+combined <- cbind(colMeans(rd_c), t(apply(rd_c, 2, quantile, probs)))
+unb <- matrix(NA_real_, nrow = 8, ncol = 3)
+unb[c(1:3, 8), ] <- cbind(colMeans(rd_u), t(apply(rd_u, 2, quantile, probs)))
+
+combined_label <- sprintf(fmt, combined[,1], combined[,2], combined[,3])
+unb_label <- sprintf(fmt, unb[,1], unb[,2], unb[,3])
+unb_label[4:7] <- "/"
+
+tbl11 <- cbind(
+  study,
+  c("Risk Difference & 95% CrI\n(Combined BGLMM)", gsub("-0.000", "0.000", combined_label, fixed = TRUE)),
+  c("Risk Difference & 95% CrI\n(Unblinded BGLMM)", gsub("-0.000", "0.000", unb_label, fixed = TRUE))
+)
+
+mean11 <- 100 * rbind(NA, cbind(combined[,1], unb[,1]))
+lower11 <- 100 * rbind(NA, cbind(combined[,2], unb[,2]))
+upper11 <- 100 * rbind(NA, cbind(combined[,3], unb[,3]))
+
+grid.newpage()
+fig11 <- forestplot(
+  labeltext = tbl11, mean = mean11, lower = lower11, upper = upper11,
+  is.summary = summary_rows, boxsize = 0.08,
+  col = fpColors(box = cols, lines = cols, summary = cols, zero = "grey45"),
+  lty.ci = study_lty, lwd.ci = 1.4,
+  align = c("l", "c", "c"), colgap = unit(2, "mm"),
+  zero = 0, clip = c(-5, 17.5), xticks = seq(-5, 17.5, 2.5),
+  xlab = "Risk difference (%)", txt_gp = txt, new_page = FALSE
+)
+print(fig11)
+upViewport(0)
+x11 <- unit(0.5, "npc") + unit(c(-68, -33, -1.5, 37), "mm")
+grid.segments(x11, 0.98, x11 + unit(5, "mm"), 0.98,
+              gp = gpar(col = c("grey40", "grey40", blue, red),
+                        lty = c(1, 3, 1, 1), lwd = 2))
+grid.text(c("Unblinded Study", "Blinded Study", "Combined BGLMM", "Unblinded BGLMM"),
+          x11 + unit(7.3, "mm"), 0.98, just = "left", gp = gpar(fontsize = 8))
